@@ -137,8 +137,8 @@ campusguard/
 Needs Python 3.11 and an NVIDIA GPU. Install PyTorch first, then the rest:
 
 ```bash
-git clone <this repository>
-cd <repository folder>
+git clone https://github.com/irl-raining/CampusGuard.git
+cd CampusGuard
 pip install torch==2.11.0 torchvision==0.26.0 --index-url https://download.pytorch.org/whl/cu128
 pip install -r requirements.txt
 ```
