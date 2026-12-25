@@ -48,6 +48,7 @@ _event_loop = None
 _uploads: dict = {}          # video_id -> {"filename": str, "path": Path}
 _active: dict | None = None  # current processing session
 _active_lock = threading.Lock()
+_session_lock = threading.Lock()   # one start or stop at a time, so two videos never run together
 _ws_connections: list = []
 _ws_lock = threading.Lock()
 
@@ -204,6 +205,7 @@ async def upload_video(file: UploadFile = File(...)):
 
 @app.post("/start/{video_id}")
 def start_pipeline(video_id: str, camera: str = DEFAULT_CAMERA):
+    global _active
     upload = _uploads.get(video_id)
     if upload is None:
         raise HTTPException(status_code=404, detail=f"No upload found for video_id={video_id}")
@@ -211,45 +213,45 @@ def start_pipeline(video_id: str, camera: str = DEFAULT_CAMERA):
         raise HTTPException(status_code=404, detail=f"Unknown camera: {camera}")
     zones = _zones.zones(camera)
 
-    # New session: stop+clear any previous session cleanly (no stale queues/state).
-    stop_active_session(blocking=True)
+    with _session_lock:
+        # New session: stop+clear any previous session cleanly (no stale queues/state).
+        stop_active_session(blocking=True)
 
-    frame_queue = queue_module.Queue(maxsize=4)
-    alert_queue = queue_module.Queue()
-    stop_event = threading.Event()
-    flush_stop = threading.Event()
+        frame_queue = queue_module.Queue(maxsize=4)
+        alert_queue = queue_module.Queue()
+        stop_event = threading.Event()
+        flush_stop = threading.Event()
 
-    def make_recorder(fps):
-        r = IncidentRecorder(_incidents, camera, upload["filename"], fps)
-        _recorders[:] = [x for x in _recorders if any(t.is_alive() for t in x.writers)] + [r]
-        return r
+        def make_recorder(fps):
+            r = IncidentRecorder(_incidents, camera, upload["filename"], fps)
+            _recorders[:] = [x for x in _recorders if any(t.is_alive() for t in x.writers)] + [r]
+            return r
 
-    pipeline = CampusGuardPipeline(
-        upload["path"], frame_queue=frame_queue, alert_queue=alert_queue, stop_event=stop_event,
-        zones=zones,
-        make_recorder=make_recorder,
-    )
-    pipeline.start()
+        pipeline = CampusGuardPipeline(
+            upload["path"], frame_queue=frame_queue, alert_queue=alert_queue, stop_event=stop_event,
+            zones=zones,
+            make_recorder=make_recorder,
+        )
+        pipeline.start()
 
-    flush_thread = threading.Thread(
-        target=_flush_alerts,
-        args=(alert_queue, pipeline, stop_event, flush_stop),
-        daemon=True,
-    )
-    flush_thread.start()
+        flush_thread = threading.Thread(
+            target=_flush_alerts,
+            args=(alert_queue, pipeline, stop_event, flush_stop),
+            daemon=True,
+        )
+        flush_thread.start()
 
-    global _active
-    with _active_lock:
-        _active = {
-            "video_id": video_id,
-            "pipeline": pipeline,
-            "frame_queue": frame_queue,
-            "alert_queue": alert_queue,
-            "stop_event": stop_event,
-            "flush_stop": flush_stop,
-            "flush_thread": flush_thread,
-            "started_at": datetime.now(timezone.utc),
-        }
+        with _active_lock:
+            _active = {
+                "video_id": video_id,
+                "pipeline": pipeline,
+                "frame_queue": frame_queue,
+                "alert_queue": alert_queue,
+                "stop_event": stop_event,
+                "flush_stop": flush_stop,
+                "flush_thread": flush_thread,
+                "started_at": datetime.now(timezone.utc),
+            }
     print(f"[Server] Started pipeline for {video_id}", flush=True)
     return JSONResponse({"video_id": video_id, "status": "started", "camera": camera, "zones": len(zones)})
 
@@ -322,8 +324,9 @@ def still(video_id: str):
 
 @app.post("/stop")
 def stop_pipeline():
-    # Non-blocking: signal the worker to stop and return immediately.
-    stopped = stop_active_session(blocking=False)
+    # signals the worker and returns without waiting for its alerts to be sent
+    with _session_lock:
+        stopped = stop_active_session(blocking=False)
     print(f"[Server] Stop acknowledged for: {stopped}", flush=True)
     return JSONResponse({"stopped": stopped})
 

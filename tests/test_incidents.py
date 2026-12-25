@@ -136,6 +136,14 @@ class Review(Base):
         self.assertIsNotNone(self.store.get(r["id"]))
         self.assertEqual(self.store.summary()["false_alarms"], 0)
 
+    def test_report_deleted_by_somebody_else(self):
+        r, = self.record(20, {10.0: FALL})
+        self.store.false_alarm(r["id"])
+        self.store.confirm(r["id"])                                       # both do nothing
+        self.store.false_alarm(r["id"])
+        self.assertIsNone(self.store.get(r["id"]))
+        self.assertEqual(self.store.summary()["false_alarms"], 1)
+
     def test_pdf(self):
         r, = self.record(20, {10.0: FIGHT, 11.0: FALL})
         self.store.confirm(r["id"])

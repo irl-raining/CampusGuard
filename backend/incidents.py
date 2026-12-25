@@ -122,11 +122,13 @@ class IncidentStore:
         with self._db() as db:
             n = db.execute("UPDATE incidents SET status='confirmed', reviewed_at=? WHERE id=? AND status='draft'",
                            (datetime.now().isoformat(timespec="seconds"), iid)).rowcount
-        if not n and self.get(iid)["status"] == "recording":
+        r = None if n else self.get(iid)
+        if r and r["status"] == "recording":
             raise Busy("This incident is still being recorded.")
 
     def _delete(self, iid):
-        """Files first: a row must not disappear while its pictures are still on disk."""
+        """Files first: a row must not disappear while its pictures are still on disk.
+        returns False if somebody else already deleted the report"""
         path = self.folder(iid)
         for attempt in range(8):
             try:
@@ -138,15 +140,17 @@ class IncidentStore:
                     raise Busy("The clip is in use. Close it and try again.")
                 time.sleep(0.25)
         with self._db() as db:
-            db.execute("DELETE FROM incidents WHERE id=?", (iid,))
+            return db.execute("DELETE FROM incidents WHERE id=?", (iid,)).rowcount > 0
 
     def false_alarm(self, iid):
         r = self.get(iid)
+        if r is None:
+            return
         if r["status"] == "recording":
             raise Busy("This incident is still being recorded.")
-        self._delete(iid)
-        with self._db() as db:
-            db.execute("INSERT INTO false_alarms VALUES(?,?,?)", (r["created_at"], r["camera"], r["kind"]))
+        if self._delete(iid):
+            with self._db() as db:
+                db.execute("INSERT INTO false_alarms VALUES(?,?,?)", (r["created_at"], r["camera"], r["kind"]))
 
     def purge(self, now=None):
         """Delete reports older than RETENTION_DAYS, reviewed or not."""
