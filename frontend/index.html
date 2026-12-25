@@ -13,6 +13,7 @@
     <div class="brand">Campus<span>Guard</span></div>
     <button class="btn primary" id="startBtn">Start monitoring</button>
     <label class="btn" tabindex="0" id="chooseBtn">Choose video<input type="file" id="videoInput" accept="video/*" hidden /></label>
+    <button class="btn" id="cameraBtn">Connect camera</button>
     <a class="nav-item on" aria-current="page"><svg viewBox="0 0 24 24"><path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"/></svg>Live view</a>
     <a class="nav-item" href="/reports.html" target="_blank"><svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6zM9 12h7M9 16h7"/></svg>Reports <b id="reportsWaiting" title="Reports waiting for review" hidden></b></a>
     <button class="nav-item" id="zonesBtn"><svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 100 18 9 9 0 000-18zM7 12h10"/></svg>Restricted areas <b id="zoneCount" class="plain">0</b></button>
@@ -49,8 +50,8 @@
     <section class="stage" id="videoStage">
       <img id="videoFeed" alt="Camera view with detections" />
       <div class="placeholder" id="videoPlaceholder">
-        <h2>No video yet</h2>
-        <p>Choose a video or drop one here, then press Start monitoring.</p>
+        <h2 id="placeholderTitle">No video yet</h2>
+        <p id="placeholderText">Choose a video or drop one here, then press Start monitoring.</p>
       </div>
       <!-- only available while monitoring is stopped -->
       <div class="zone-editor" id="zoneEditor"><img id="zoneStill" alt="Still picture from the video" /><canvas id="zoneCanvas"></canvas></div>
@@ -61,6 +62,7 @@
       <button class="btn" id="stopBtn">Stop</button>
       <div class="progress" id="progress"><i id="progressBar"></i></div>
       <span class="percent" id="progressText">0%</span>
+      <span class="delay" id="delay">Live, <b id="delayValue">0.0 s</b> behind the camera</span>
     </div>
 
     <aside class="side">
@@ -96,6 +98,21 @@
   </main>
 </div>
 
+<dialog class="panel" id="cameraDialog">
+  <form id="cameraForm">
+    <h2>Connect a live camera</h2>
+    <label>Camera address
+      <input id="cameraAddress" maxlength="500" placeholder="rtsp://192.168.1.20:554/stream" autocomplete="off" spellcheck="false" />
+    </label>
+    <p>CCTV cameras use an rtsp:// address. A phone with a camera app shows an http:// address. Both must be on the same network as this computer.</p>
+    <div class="dialog-actions">
+      <button type="button" class="link" id="webcamBtn">Use this computer's camera</button>
+      <span class="gap"></span>
+      <button type="button" class="btn small" id="cameraCancel">Cancel</button>
+      <button type="submit" class="btn small primary" id="cameraConnect">Connect</button>
+    </div>
+  </form>
+</dialog>
 <div class="toast" id="toast" role="status"></div>
 <script src="/app.js"></script>
 <script src="/zones.js"></script>

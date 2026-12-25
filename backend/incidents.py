@@ -184,7 +184,7 @@ class IncidentRecorder:
     def __init__(self, store, camera, source, fps, started_at=None, pre_s=120.0, post_s=30.0, max_s=300.0):
         self.store, self.camera, self.source = store, camera, source
         self.started_at = started_at or datetime.now()
-        self.step = max(1, int(round(fps / self.CLIP_FPS)))
+        self.step, self.last_idx = max(1, int(round(fps / self.CLIP_FPS))), -1
         self.clip_fps = fps / self.step
         self.pre, self.post, self.max = pre_s, post_s, max_s
         self.buffer, self.current, self.writers = deque(), None, []
@@ -199,7 +199,8 @@ class IncidentRecorder:
     def add(self, fr):
         events = [e for e in fr.events if e.kind in KINDS]
         cur = self.current
-        if fr.idx % self.step == 0:
+        due, self.last_idx = fr.idx // self.step != self.last_idx // self.step, fr.idx    # live: numbers can be skipped
+        if due:
             jpg, k = self._jpg(fr.clean, self.MAX_W, 85)
             heads = {tid: h * (k, k, 1) for tid, h in zip(fr.person_ids, fr.person_heads) if h is not None}
             item = (fr.t, jpg, dict(zip(fr.person_ids, [tuple(v * k for v in b) for b in fr.person_boxes])), heads)
@@ -363,7 +364,8 @@ class IncidentRecorder:
             w = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*"avc1"), self.clip_fps, (W, H))
         if not w.isOpened():
             raise RuntimeError("no H.264 video encoder available")
-        for _, jpg, boxes, _ in inc.frames:
+        start, written = inc.frames[0][0], 0
+        for t, jpg, boxes, _ in inc.frames:
             img = cv2.resize(cv2.imdecode(np.frombuffer(jpg, np.uint8), 1), (W, H))
             for tid, b in boxes.items():
                 if tid in names:
@@ -371,6 +373,8 @@ class IncidentRecorder:
                     col = RED if roles[tid] == "involved" else YELLOW
                     cv2.rectangle(img, (x1, y1), (x2, y2), col, 2)
                     cv2.putText(img, names[tid], (x1, max(y1 - 6, 16)), cv2.FONT_HERSHEY_SIMPLEX, 0.6, col, 2)
-            w.write(img)
+            while written <= round((t - start) * self.clip_fps):     # skipped pictures: keep the clip at real speed
+                w.write(img)
+                written += 1
         w.release()
         return "clip.mp4"

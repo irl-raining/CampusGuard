@@ -10,6 +10,7 @@ failed. Models take a while to load, so they are loaded once and shared by later
 import os
 import sys
 import threading
+import time
 import traceback
 import queue as queue_module
 from collections import deque
@@ -20,8 +21,9 @@ import cv2
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, BASE_DIR)
 from campusguard_core import Settings, load_models, CampusGuard  # noqa: E402
+from live_camera import CameraError, LiveCamera  # noqa: E402
 
-SETTINGS = Settings.preset("v3")
+SETTINGS = Settings.preset("v3").update(use_bags=False)      # experimental, and it costs speed
 _MAX_STREAM_WIDTH = 1920            # presentation only, applied after detection/annotation
 _models = None
 _models_lock = threading.Lock()
@@ -40,10 +42,12 @@ def get_models():
 
 class CampusGuardPipeline:
     def __init__(self, video_path, frame_queue=None, alert_queue=None, stop_event=None, zones=None,
-                 make_recorder=None):
+                 make_recorder=None, live=False):
         self.zones = zones or []
         self.make_recorder = make_recorder      # fps -> IncidentRecorder, or None for no reports
-        self.video_path = str(video_path)
+        self.live = live                        # video_path is a camera: webcam number or address
+        self.camera, self.delay = None, None    # live: the open camera, seconds from picture to result
+        self.video_path = video_path if live else str(video_path)
         self.frame_queue = frame_queue or queue_module.Queue(maxsize=4)
         self.alert_queue = alert_queue or queue_module.Queue()
         self._stop_event = stop_event or threading.Event()
@@ -97,15 +101,20 @@ class CampusGuardPipeline:
     def _run(self):
         recorder = None
         try:
-            cap = cv2.VideoCapture(self.video_path)    # before the models: they take a while to load
-            if not cap.isOpened():
-                self._fail("This video could not be opened.")
-                return
-            cap.release()
+            if not self.live:
+                cap = cv2.VideoCapture(self.video_path)    # before the models: they take a while to load
+                if not cap.isOpened():
+                    self._fail("This video could not be opened.")
+                    return
+                cap.release()
             models = get_models()
-            print(f"[Pipeline] Processing {self.video_path}", flush=True)
+            source = self.video_path
+            if self.live:
+                source = self.camera = LiveCamera(self.video_path).open(self._stop_event)
+            # an address can contain the camera's password: never printed
+            print(f"[Pipeline] Processing {'a live camera at %.0f fps' % source.fps if self.live else source}", flush=True)
             engine = CampusGuard(models, SETTINGS)
-            for fr in engine.run(self.video_path, stop_event=self._stop_event, zones=self.zones):
+            for fr in engine.run(source, stop_event=self._stop_event, zones=self.zones):
                 for ev in fr.events:
                     self._emit_alert(ev.kind.lower(), ev.detail, ev.confidence, fr.t)
                 self.processed_frames += 1
@@ -113,6 +122,8 @@ class CampusGuardPipeline:
                     self.fight_history.append((round(fr.t, 2), fr.fight_prob))
                 self.state = "running"
                 self._push_frame(fr.frame)
+                if fr.received:
+                    self.delay = time.monotonic() - fr.received
                 if self.make_recorder:
                     recorder = recorder or self.make_recorder(engine.fps)
                     self._record(recorder, lambda r: r.add(fr))
@@ -123,10 +134,14 @@ class CampusGuardPipeline:
             else:
                 self.state = "completed"
             print(f"[Pipeline] {self.state}: processed {self.processed_frames} frames.", flush=True)
+        except CameraError as e:
+            self._fail(str(e))
         except Exception as e:
             traceback.print_exc()
             self._fail(f"Detection stopped: {e}")
         finally:
+            if self.camera:
+                self.camera.close()
             if recorder:
                 self._record(recorder, lambda r: r.close())
 

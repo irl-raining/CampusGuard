@@ -33,6 +33,7 @@ from backend.incidents import RETENTION_DAYS, Busy, IncidentRecorder, IncidentSt
 from backend.pipeline import CampusGuardPipeline
 from backend.report_pdf import build_pdf
 from campusguard_core import ZONES_FILE
+from live_camera import CameraError, parse_address, take_picture
 from zones import DEFAULT_CAMERA, Zone, ZoneStore
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -45,7 +46,7 @@ _zones = ZoneStore(ZONES_FILE)
 _incidents = IncidentStore(BASE_DIR / "data" / "incidents")
 _recorders: list = []        # recorders that may still be writing a report
 _event_loop = None
-_uploads: dict = {}          # video_id -> {"filename": str, "path": Path}
+_uploads: dict = {}          # video_id -> {"filename", "path"}; a live camera also has "still"
 _active: dict | None = None  # current processing session
 _active_lock = threading.Lock()
 _session_lock = threading.Lock()   # one start or stop at a time, so two videos never run together
@@ -203,6 +204,25 @@ async def upload_video(file: UploadFile = File(...)):
                          "resolution": f"{width}x{height}"})
 
 
+class LiveIn(BaseModel):
+    address: str = Field(max_length=500)
+
+
+@app.post("/live")
+def connect_camera(body: LiveIn):
+    """Checks a live camera. It is then started like an uploaded video."""
+    stop_active_session()                    # a webcam can only be opened once
+    try:
+        address = parse_address(body.address)
+        picture = take_picture(address)
+    except CameraError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    video_id = uuid.uuid4().hex
+    _uploads[video_id] = {"filename": "Live camera", "path": address, "frames": 0,
+                          "still": cv2.imencode(".jpg", picture)[1].tobytes()}
+    return {"video_id": video_id, "resolution": f"{picture.shape[1]}x{picture.shape[0]}"}
+
+
 @app.post("/start/{video_id}")
 def start_pipeline(video_id: str, camera: str = DEFAULT_CAMERA):
     global _active
@@ -230,7 +250,7 @@ def start_pipeline(video_id: str, camera: str = DEFAULT_CAMERA):
         pipeline = CampusGuardPipeline(
             upload["path"], frame_queue=frame_queue, alert_queue=alert_queue, stop_event=stop_event,
             zones=zones,
-            make_recorder=make_recorder,
+            make_recorder=make_recorder, live="still" in upload,
         )
         pipeline.start()
 
@@ -308,6 +328,8 @@ def still(video_id: str):
     upload = _uploads.get(video_id)
     if upload is None:
         raise HTTPException(status_code=404, detail="No upload found")
+    if "still" in upload:
+        return Response(upload["still"], media_type="image/jpeg")
     cap = cv2.VideoCapture(str(upload["path"]))
     frame = None
     for _ in range(15):                      # skip the first frames: often black or blurred
@@ -429,6 +451,9 @@ def debug_status():
         "total_frames": upload.get("frames", 0),
         "queued_alerts": list(p.alerts),
         "fight_history": list(p.fight_history),
+        "live": p.live,
+        "connected": p.camera.connected if p.camera else None,
+        "delay_s": round(p.delay, 3) if p.delay is not None else None,
     })
 
 

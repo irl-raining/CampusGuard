@@ -34,6 +34,7 @@ sys.path.insert(0, os.path.join(REPO_ROOT, "modules", "zones"))
 from fall_rule import FallRule  # noqa: E402
 from fall_event import FallEvent  # noqa: E402
 from zones import ZoneWatcher  # noqa: E402
+from live_camera import LiveCamera  # noqa: E402
 
 # colours (BGR)
 RED, ORANGE, YELLOW, GREEN, WHITE = (0, 0, 255), (0, 140, 255), (0, 215, 255), (0, 200, 0), (255, 255, 255)
@@ -206,13 +207,13 @@ class FightDetector:
     SIZE, STORE_W = 128, 480
 
     def __init__(self, predict, fps, s: Settings, window_s=5.0):
-        self.predict, self.s = predict, s
+        self.predict, self.s, self.fps = predict, s, fps
         win = int(round(window_s * fps))
         self.buf = deque(maxlen=win)
         self.close = deque(maxlen=win)
         self.mid = deque(maxlen=win)
         self.boxes = deque(maxlen=win)
-        self.scale = None
+        self.scale, self.last_idx = None, -1
         self.min_frames = max(16, int(win * 0.5))
         self.every = max(1, int(round(s.fight_check_every_s * fps)))
         self.prob, self.streak, self.active = 0.0, 0, False
@@ -227,18 +228,26 @@ class FightDetector:
         return self.predict([cv2.resize(f[y1:y2, x1:x2], (self.SIZE, self.SIZE)) for f in self.mid])
 
     def update(self, clean_bgr, idx, person_boxes):
-        """returns (prob, active, started, ended)"""
+        """returns (prob, active, started, ended)
+        A live camera can skip frame numbers: a frame then stands in for the ones just before it, so
+        the window keeps its length in seconds. After more than a second without pictures it starts again."""
+        due = idx // self.every != self.last_idx // self.every
+        n, self.last_idx = idx - self.last_idx, idx
+        if n > max(self.fps, 1):
+            for d in (self.buf, self.close, self.mid, self.boxes):
+                d.clear()
+            n, self.streak, self.active = 1, 0, False
         rgb = cv2.cvtColor(clean_bgr, cv2.COLOR_BGR2RGB)
-        self.buf.append(cv2.resize(rgb, (self.SIZE, self.SIZE)))
-        self.close.append(bool(close_pairs(person_boxes, self.s.gate_pair_dist)))
+        self.buf.extend([cv2.resize(rgb, (self.SIZE, self.SIZE))] * n)
+        self.close.extend([bool(close_pairs(person_boxes, self.s.gate_pair_dist))] * n)
         if self.s.fight_input != "full":
             if self.scale is None:
                 self.scale = min(1.0, self.STORE_W / rgb.shape[1])
             k = self.scale
-            self.mid.append(cv2.resize(rgb, (0, 0), fx=k, fy=k, interpolation=cv2.INTER_AREA) if k < 1 else rgb)
-            self.boxes.append([tuple(v * k for v in b) for b in person_boxes])
+            self.mid.extend([cv2.resize(rgb, (0, 0), fx=k, fy=k, interpolation=cv2.INTER_AREA) if k < 1 else rgb] * n)
+            self.boxes.extend([[tuple(v * k for v in b) for b in person_boxes]] * n)
         started = ended = False
-        if len(self.buf) >= self.min_frames and idx % self.every == 0:
+        if len(self.buf) >= self.min_frames and due:
             p_full = self.predict(list(self.buf))
             p_crop = self._crop_prob() if self.s.fight_input != "full" else None
             if self.s.fight_input == "crop" and p_crop is not None:
@@ -362,6 +371,7 @@ class FrameResult:
     person_boxes: list = field(default_factory=list)
     person_ids: list = field(default_factory=list)     # track ID of each person box
     person_heads: list = field(default_factory=list)   # 5 x (x, y, conf): nose, eyes, ears (or None)
+    received: float = None                             # live camera: time.monotonic() when the picture arrived
 
 
 class CampusGuard:
@@ -371,15 +381,20 @@ class CampusGuard:
         self.fps = 30.0
 
     def run(self, source, stop_event=None, zones=None, start_time=None):
-        """Generator of FrameResult for every frame of `source` (file path / stream URL).
+        """Generator of FrameResult for every frame of `source` (file path), or for the newest
+        pictures of an opened LiveCamera.
         zones: restricted zones of this camera (modules/zones). start_time: clock time of the
         first frame, used for zone hours (default: now)."""
         from ultralytics import YOLO
         s, m = self.s, self.m
-        cap = cv2.VideoCapture(source)
-        fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
-        cap.release()
-        fps = fps if 1 < fps < 240 else 30.0
+        live = isinstance(source, LiveCamera)
+        if live:
+            fps = source.fps
+        else:
+            cap = cv2.VideoCapture(source)
+            fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+            cap.release()
+            fps = fps if 1 < fps < 240 else 30.0
         self.fps = fps
 
         fall = None
@@ -392,15 +407,20 @@ class CampusGuard:
         last_bags = []
         pose = YOLO(m.pose_path)                  # fresh model = fresh tracker for every source
 
-        stream = pose.track(source=source, tracker=find_tracker(s.tracker), persist=True,
-                            conf=s.track_conf, imgsz=s.imgsz, classes=[0], stream=True, verbose=False)
-        for idx, r in enumerate(stream):
+        track = dict(tracker=find_tracker(s.tracker), persist=True, conf=s.track_conf, imgsz=s.imgsz,
+                     classes=[0], verbose=False)
+        if live:
+            pose.track(np.zeros((720, 1280, 3), np.uint8), **track)      # the first call is slow: not on a real picture
+            stream = ((idx, pose.track(img, **track)[0], at) for idx, img, at in source.frames(stop_event))
+        else:
+            stream = ((idx, r, None) for idx, r in enumerate(pose.track(source=source, stream=True, **track)))
+        for idx, r, received in stream:
             if stop_event is not None and stop_event.is_set():
                 break
             clean = r.orig_img
             frame = clean.copy()
             H, W = frame.shape[:2]
-            res = FrameResult(idx=idx, t=idx / fps, frame=frame, clean=clean)
+            res = FrameResult(idx=idx, t=idx / fps, frame=frame, clean=clean, received=received)
 
             # ---- people + falls
             fallen = set()

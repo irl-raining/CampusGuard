@@ -3,7 +3,7 @@
 Privacy-preserving AI safety monitoring for campus CCTV.
 Team **Cypher**
 
-CampusGuard Vision watches ordinary CCTV footage and raises alerts for **falls**,
+CampusGuard Vision watches live cameras or recorded CCTV footage and raises alerts for **falls**,
 **fights** and **entry into restricted areas**. Each fall or fight also produces an
 incident report that a guard confirms or rejects. There is **no facial recognition**:
 people are never identified or matched to a name, and video stays on the machine
@@ -11,13 +11,14 @@ running CampusGuard.
 
 ## What it does
 
+- **Live cameras**: CCTV, a phone or a webcam, always analysing the newest picture so alerts do not fall behind.
 - **Fall alerts**: a sudden drop from a person's own standing height, followed by staying down.
 - **Fight alerts**: a video model looks at people who are close together and needs two hits in a row.
 - **Restricted areas**: draw an area on the camera view, set its hours, and get an alert when someone steps in.
 - **Incident reports**: clip, snapshots, timeline and the clearest faces, all marked "Unknown".
 - **Guard decides**: confirm the incident and export a PDF, or mark a false alarm and delete it.
 - **30-day deletion**: reports and uploaded videos are removed automatically.
-- **Live dashboard**: annotated video, incident feed with times and confidence, and counters.
+- **Dashboard**: annotated video, incident list with times, counters and a fight probability chart.
 
 ## Results
 
@@ -40,6 +41,17 @@ counts as correct only if it fires within the labelled incident (1 s before to 3
 after). On the 29 fight clips the system also raised 3 false fall alerts.
 Speed is about 25 frames per second on an RTX 5060 Laptop GPU.
 
+**The same clips, sent the way a live camera sends them (at most 25 pictures a second)**
+
+| | Found | False alarms |
+|---|---|---|
+| Falls | 62 of 80 | 12 |
+| Fights | 23 of 29 | 5 |
+
+A fall alert comes about 1.1 s after the fall starts, in both modes. With a simulated 30 fps network
+camera, a picture was analysed about 0.03 s after it arrived, and this did not grow over time. The delay
+of the camera and the network comes on top.
+
 Known limits: falls that start from a seated position are often missed, because there
 is no standing height to compare against. Results are from public datasets, not yet
 from a live campus installation.
@@ -61,10 +73,22 @@ video frame ──► YOLO11m-pose + BoT-SORT ──► per-person boxes + keypo
 Falls and fights then open a draft incident report for the guard to review.
 Alerts are drawn on the frame and pushed to the dashboard over a WebSocket.
 
+## Live cameras
+
+1. Click **Connect camera** and enter the camera's address, or use this computer's own camera.
+   - CCTV camera: its `rtsp://` address
+   - Android phone with the IP Webcam app: `http://<phone address>:8080/video`
+2. Press **Start monitoring**. The line below the picture shows how far the analysis is behind the camera.
+
+`live_camera.py` keeps only the newest picture. If detection is slower than the camera, it skips pictures
+instead of queueing them. Pictures are numbered by the clock, so the time rules of the detectors stay
+correct. If the connection is lost, it connects again by itself. Only incident reports are saved, not the
+whole video. One camera or video runs at a time. An `rtsp://` camera has not been tested yet.
+
 ## Restricted areas
 
-1. Choose a video and pick its camera (or **+ Add camera…**).
-2. Click **RESTRICTED ZONES**, mark the corners of the floor area, then click the first corner to close it.
+1. Choose a video or connect a camera, and pick its name in the camera list (or **+ Add camera…**).
+2. Click **Restricted areas**, mark the corners of the floor area, then click the first corner to close it.
 3. Name the zone, set its hours if it is not restricted all day, and save.
 4. Start monitoring. A person whose feet stay in the zone for about 1 second raises one alert per entry.
 
@@ -77,7 +101,7 @@ to `run_video.py` or `main.py`. Tests: `python -m unittest discover tests`.
 Every fall or fight creates a draft report by itself: a clip (up to 2 minutes before the alert until 30 seconds
 after it ends), snapshots, a timeline, and pictures of the people possibly involved and nearby,
 with up to three of each person's clearest faces. Everybody is called "Unknown": faces are cut out, not matched. Alerts close
-together join one report. Open **Incident reports** below the incident feed to review them:
+together join one report. Open **Reports** in the menu to review them:
 
 - **Confirm incident** keeps the report and allows the PDF and clip to be exported.
 - **False alarm** deletes the report with its video and pictures. Only time, camera and type are kept, for counting.
@@ -108,6 +132,7 @@ every clip whose alerts changed.
 ```
 campusguard/
 ├── campusguard_core.py        # Shared detection engine (all detection settings)
+├── live_camera.py             # Reads a live camera without falling behind
 ├── main.py                    # CLI: process one video, save annotated output
 ├── run_video.py               # Batch runner: videos/folders → annotated video + alert CSV
 ├── evaluate_events.py         # Event-level scoring against a labels CSV
@@ -157,7 +182,7 @@ starting, otherwise monitoring stops with a "file not found" error.
 | File | Used for | Where it comes from |
 |---|---|---|
 | `yolo11m-pose.pt` | pose + tracking | Ultralytics release (downloaded automatically on first use) |
-| `yolov8n.pt` | experimental bag detection | Ultralytics release (downloaded automatically on first use) |
+| `yolov8n.pt` | experimental bag detection (command line only) | Ultralytics release (downloaded automatically on first use) |
 | `fight_r2plus1d_v3_s2.pt` | fight detection | train it (below) or get it from the team |
 
 To train the fight model, download RWF-2000, then:
@@ -175,8 +200,7 @@ python modules/fight/train_fight_v3.py --stride 2
 python -m uvicorn backend.app:app --host 127.0.0.1 --port 8800
 ```
 
-Open <http://localhost:8800>, drop a video onto the camera panel (or use
-**Choose Video**) and press **Start Monitoring**.
+Open <http://localhost:8800>, choose a video or connect a camera, and press **Start monitoring**.
 
 ### Command line
 

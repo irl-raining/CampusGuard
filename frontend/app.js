@@ -12,6 +12,8 @@ let soundOn = false;
 let audioCtx = null;
 let session = "idle";          // idle | loading | live | done | failed
 let failReason = "";
+let liveSource = false;        // a live camera instead of a video file
+let cameraLost = false;
 let alarm = null;              // the alert in the headline until the guard has seen it
 const counts = { fall: 0, fight: 0, zone: 0 };
 
@@ -63,16 +65,23 @@ function setSession(state) {
 
 /* The headline: an unseen alert first, otherwise what the system is doing. */
 function showStatus() {
+  document.querySelector(".controls").classList.toggle("live-source", liveSource);
+  $("delay").hidden = session !== "live";
+  $("placeholderTitle").textContent = liveSource ? "Camera connected" : "No video yet";
+  $("placeholderText").textContent = liveSource ? "Press Start monitoring to see the live picture."
+    : "Choose a video or drop one here, or connect a camera, then press Start monitoring.";
   const camera = $("cameraSelect").value || "the camera";
   const any = document.querySelector(".alert-card:not(.error)");
   let title, sub;
   if (alarm) {
     title = headlineMap[alarm.module];
     sub = [camera, alarm.time && `at ${alarm.time}`, alarm.detail].filter(Boolean).join(", ");
+  } else if (session === "live" && cameraLost) {
+    [title, sub] = ["Camera lost", "Trying to connect again"];
   } else {
     [title, sub] = {
-      idle: ["Ready", videoId || videoInput.files.length ? "Press Start monitoring" : "Choose a video to begin"],
-      loading: ["Starting", "Loading the detection models"],
+      idle: ["Ready", videoId || videoInput.files.length ? `Press Start monitoring${liveSource ? " to watch the live camera" : ""}` : "Choose a video to begin"],
+      loading: ["Starting", liveSource ? "Connecting to the camera" : "Loading the detection models"],
       live: any ? ["Monitoring", `Watching ${camera}`] : ["All clear", `Watching ${camera}`],
       done: ["Finished", any ? "The incidents are listed on the right" : "No incidents in this video"],
       failed: ["Monitoring stopped", failReason],
@@ -151,7 +160,7 @@ function describe(module, detail) {
 function addAlert(payload) {
   const module = moduleMap[payload?.type] || "tracker";
   const detail = describe(module, payload?.detail || "");
-  const vt = fmtVideoTime(payload.video_time_s);
+  const vt = liveSource ? clockStr(new Date(payload.timestamp)) : fmtVideoTime(payload.video_time_s);
   alertList.querySelector(".empty-alerts")?.remove();
 
   const card = document.createElement("div");
@@ -170,7 +179,7 @@ function addAlert(payload) {
     box.classList.add("has", "bump");
     setTimeout(() => box.classList.remove("bump"), 1800);
   }
-  if (vt && videoMeta?.duration_s) {
+  if (!liveSource && vt && videoMeta?.duration_s) {
     const mark = document.createElement("u");
     mark.className = module;
     mark.style.left = `${Math.min(100, (100 * payload.video_time_s) / videoMeta.duration_s)}%`;
@@ -239,6 +248,10 @@ function startPolling() {
         setConnection("stream", "LIVE");
       }
       showProbability(s.fight_history || []);
+      if (s.live) {
+        if (s.delay_s !== null) $("delayValue").textContent = `${Math.max(0.1, s.delay_s).toFixed(1)} s`;
+        if (session === "live" && cameraLost !== !s.connected) { cameraLost = !s.connected; showStatus(); }
+      }
       if (s.total_frames) setProgress((100 * s.processed_frames) / s.total_frames);
       if (s.state === "failed") failSession(s.error || "Detection stopped unexpectedly.");
       else if (s.state === "completed") finishSession();
@@ -363,10 +376,56 @@ async function stopMonitoring() {
   }
 }
 
+/* ===== Live camera ===== */
+const cameraDialog = $("cameraDialog");
+$("cameraBtn").addEventListener("click", () => cameraDialog.showModal());
+$("cameraCancel").addEventListener("click", () => cameraDialog.close());
+$("webcamBtn").addEventListener("click", () => connectCamera("0"));
+$("cameraForm").addEventListener("submit", (e) => { e.preventDefault(); connectCamera($("cameraAddress").value.trim()); });
+
+async function connectCamera(address) {
+  if (!address) { $("cameraAddress").focus(); return; }
+  const buttons = [$("cameraConnect"), $("webcamBtn")];
+  buttons.forEach((b) => (b.disabled = true));
+  $("cameraConnect").textContent = "Connecting…";
+  if (statusTimer) await stopMonitoring();
+  try {
+    const res = await fetch("/live", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ address }) });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : `Connection failed (${res.status})`);
+    closeZoneEditor();
+    videoInput.value = "";
+    videoId = data.video_id;
+    videoMeta = null;
+    liveSource = true;
+    cameraLost = false;
+    filename.textContent = "Live camera";
+    filename.title = data.resolution;
+    cameraDialog.close();
+    resetSession();
+    setSession("idle");
+    showToast("Camera connected.");
+  } catch (err) {
+    showDialogError(err.message);
+  } finally {
+    buttons.forEach((b) => (b.disabled = false));
+    $("cameraConnect").textContent = "Connect";
+  }
+}
+function showDialogError(message) {            /* a toast would be hidden behind the dialog */
+  $("cameraAddress").setCustomValidity(message);
+  $("cameraAddress").reportValidity();
+}
+const clearDialogError = () => $("cameraAddress").setCustomValidity("");
+$("cameraAddress").addEventListener("input", clearDialogError);
+$("cameraConnect").addEventListener("click", clearDialogError);      /* the same address can be tried again */
+
 /* ===== File selection: button + drag & drop ===== */
 videoInput.addEventListener("change", () => {
   const file = videoInput.files?.[0];
   videoId = null;
+  liveSource = false;
   closeZoneEditor();
   if (file) {
     filename.textContent = file.name;
