@@ -1,0 +1,16 @@
+# Python
+env/
+.venv/
+__pycache__/
+*.py[cod]
+
+# Videos, uploads, incident reports and results
+data/
+runs/
+
+# Model weights (see README)
+*.pt
+
+# Local settings and logs
+.env
+*.log
