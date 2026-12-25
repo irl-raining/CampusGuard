@@ -25,6 +25,7 @@ async function loadCameras(selected) {
   currentCamera = names.includes(selected) ? selected : names[0];
   cameraSelect.value = currentCamera;
   await loadZones();
+  showStatus();
 }
 
 async function useCamera(name) {
@@ -63,14 +64,14 @@ async function loadZones() {
   $("zoneList").innerHTML = zones.length
     ? zones.map((z) => `<div class="zone-item"><div><b>${escapeHtml(z.name)}</b>
         <small>${z.start === z.end ? "All day" : `${z.start} – ${z.end}`}</small></div>
-        <button class="small-btn" data-id="${escapeHtml(z.id)}">Delete</button></div>`).join("")
-    : `<p class="zone-empty">No zones for ${escapeHtml(currentCamera)} yet.</p>`;
+        <button class="btn small" data-id="${escapeHtml(z.id)}">Delete</button></div>`).join("")
+    : `<p class="zone-empty">No restricted areas for ${escapeHtml(currentCamera)} yet.</p>`;
   drawZones();
 }
 
 $("zoneList").addEventListener("click", async (e) => {
   const zone = zones.find((z) => z.id === e.target.dataset.id);
-  if (!zone || !confirm(`Delete the zone "${zone.name}"?`)) return;
+  if (!zone || !confirm(`Delete the area "${zone.name}"?`)) return;
   try {
     await api(`/zones/${encodeURIComponent(zone.id)}`, { method: "DELETE" });
     await loadZones();
@@ -113,9 +114,9 @@ function pictureRect() {
 }
 
 function drawZones() {
-  $("zoneHint").textContent = draftClosed ? "Zone closed. Name it and save."
+  $("zoneHint").textContent = draftClosed ? "Area closed. Name it and save."
     : draft.length < 3 ? "Click the floor area on the picture, corner by corner."
-    : "Click the first point to close the zone, or keep adding corners.";
+    : "Click the first point to close the area, or keep adding corners.";
   $("zoneUndo").disabled = !draft.length;
   if (!document.body.classList.contains("zone-editing") || !zoneStill.naturalWidth) return;
   const dpr = window.devicePixelRatio || 1;
@@ -130,10 +131,10 @@ function drawZones() {
     if (closed) ctx.closePath();
   };
   ctx.lineWidth = 2;
-  ctx.font = "600 13px Inter, sans-serif";
+  ctx.font = "600 15px 'Segoe UI', sans-serif";
   for (const z of zones) {
     path(z.points, true);
-    ctx.strokeStyle = "#be5aff"; ctx.fillStyle = "rgba(190, 90, 255, .16)";
+    ctx.strokeStyle = "#f2c14e"; ctx.fillStyle = "rgba(242, 193, 78, .18)";
     ctx.fill(); ctx.stroke();
     ctx.fillStyle = "#fff";
     ctx.fillText(z.name, r.x + Math.min(...z.points.map((p) => p[0])) * r.w + 4,
@@ -141,13 +142,13 @@ function drawZones() {
   }
   if (!draft.length) return;
   path(draft, draftClosed);
-  ctx.strokeStyle = "#2de2ff"; ctx.fillStyle = "rgba(45, 226, 255, .18)";
+  ctx.strokeStyle = "#ff6b1a"; ctx.fillStyle = "rgba(255, 107, 26, .2)";
   if (draftClosed) ctx.fill();
   ctx.stroke();
   draft.forEach(([x, y], i) => {
     ctx.beginPath();
     ctx.arc(r.x + x * r.w, r.y + y * r.h, i === 0 && !draftClosed ? 7 : 4, 0, 7);
-    ctx.fillStyle = "#2de2ff"; ctx.fill();
+    ctx.fillStyle = "#ff6b1a"; ctx.fill();
   });
 }
 
@@ -172,7 +173,7 @@ $("zoneAllDay").addEventListener("change", () => $("zoneHours").classList.toggle
 $("zoneForm").addEventListener("submit", async (e) => {
   e.preventDefault();
   if (draft.length < 3) { showToast("Mark at least 3 corners on the picture."); return; }
-  if (!$("zoneName").value.trim()) { showToast("Give the zone a name."); $("zoneName").focus(); return; }
+  if (!$("zoneName").value.trim()) { showToast("Give the area a name."); $("zoneName").focus(); return; }
   const allDay = $("zoneAllDay").checked;
   if (!allDay && $("zoneStart").value === $("zoneEnd").value) { showToast("Start and end must be different."); return; }
   try {
@@ -182,7 +183,7 @@ $("zoneForm").addEventListener("submit", async (e) => {
     $("zoneName").value = "";
     clearDraft();
     await loadZones();
-    showToast("Zone saved.");
+    showToast("Area saved.");
   } catch (err) { showToast(err.message); }
 });
 

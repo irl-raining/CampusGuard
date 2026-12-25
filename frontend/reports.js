@@ -7,6 +7,7 @@ const clock = (s) => `${pad(Math.floor(s / 60))}:${pad(Math.floor(s % 60))}`;
 const when = (iso) => new Date(iso).toLocaleString("en-GB", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
 const KIND = { FIGHT: "Fight", FALL: "Fall" };
 const STATUS = { recording: "Recording", draft: "Needs review", confirmed: "Confirmed" };
+let wantLatest = location.hash === "#latest";       /* opened from an alert: show that one, not the oldest draft */
 let openId = null, openStatus = null, listKey = "";
 
 function toast(msg) {
@@ -34,7 +35,11 @@ async function refresh() {
     const current = items.find((i) => i.id === openId);
     if (openId && !current) closeDetail("This report was deleted.");
     else if (current && current.status !== openStatus) open(openId);       /* recording finished */
-    else if (!openId && items.length) open((items.find((i) => i.status === "draft") || items[0]).id);
+    else if (!openId && items.length) {
+      const first = wantLatest ? items[0] : items.find((i) => i.status === "draft") || items[0];
+      wantLatest = false;
+      open(first.id);
+    }
     else if (!openId) closeDetail("No incidents yet. A fall or fight creates a report here automatically.");
   } catch { /* server not reachable: keep what is on screen */ }
 }
@@ -88,10 +93,10 @@ async function open(id) {
       <div><h1>${KIND[r.kind]} <small>${r.number}</small></h1>
         <p>${esc(r.camera)}, ${when(r.created_at)}. ${done ? `Confirmed ${when(r.reviewed_at)}.` : ""} Deleted automatically on ${new Date(r.delete_on).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" })}.</p></div>
       <div class="report-actions">
-        ${done ? `<a class="small-btn primary" href="/incidents/${id}/pdf">Export PDF</a>
-                  ${d.clip ? `<a class="small-btn" href="${fileUrl(id, d.clip)}?download=true">Save clip</a>` : ""}`
-               : '<button class="small-btn primary" id="confirmBtn">Confirm incident</button>'}
-        <button class="small-btn danger" id="falseBtn">False alarm</button>
+        ${done ? `<a class="btn small primary" href="/incidents/${id}/pdf">Export PDF</a>
+                  ${d.clip ? `<a class="btn small" href="${fileUrl(id, d.clip)}?download=true">Save clip</a>` : ""}`
+               : '<button class="btn small primary" id="confirmBtn">Confirm incident</button>'}
+        <button class="btn small danger" id="falseBtn">False alarm</button>
       </div>
     </div>
     ${d.problem ? `<p class="report-problem">${esc(d.problem)}</p>` : ""}
@@ -108,7 +113,7 @@ async function open(id) {
       `<figure><img src="${fileUrl(id, s.file)}" alt="${KIND[s.kind]} alert" /><figcaption>${KIND[s.kind]} alert at ${clock(s.t)}</figcaption></figure>`).join("")}</div>` : ""}
     <h2><label for="notes">Guard's notes</label></h2>
     <textarea id="notes" maxlength="4000" rows="4" placeholder="What happened, who was informed, what was done">${esc(r.notes)}</textarea>
-    <button class="small-btn" id="saveNotes">Save notes</button>`;
+    <button class="btn small" id="saveNotes">Save notes</button>`;
   $("detail").scrollTop = 0;
 
   const clip = $("clip");

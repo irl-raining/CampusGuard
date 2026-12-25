@@ -428,6 +428,7 @@ def debug_status():
         "processed_frames": p.processed_frames,
         "total_frames": upload.get("frames", 0),
         "queued_alerts": list(p.alerts),
+        "fight_history": list(p.fight_history),
     })
 
 

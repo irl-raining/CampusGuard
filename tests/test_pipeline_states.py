@@ -24,7 +24,7 @@ def engine(frames, crash=False, wait=None):
             for i in range(frames):
                 if stop_event.is_set():
                     return
-                yield SimpleNamespace(events=[], t=i / 30, frame=np.zeros((8, 8, 3), np.uint8))
+                yield SimpleNamespace(events=[], t=i / 30, fight_prob=0.0, frame=np.zeros((8, 8, 3), np.uint8))
                 if wait:
                     wait.set()
                     stop_event.wait(5)

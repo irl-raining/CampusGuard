@@ -12,6 +12,7 @@ import sys
 import threading
 import traceback
 import queue as queue_module
+from collections import deque
 from datetime import datetime, timezone
 
 import cv2
@@ -49,6 +50,7 @@ class CampusGuardPipeline:
         self._thread = None
         self.processed_frames = 0
         self.alerts = []
+        self.fight_history = deque(maxlen=240)      # (video time, probability) of the last checks, for the chart
         self.state, self.error = "initializing", None
 
     def _emit_alert(self, alert_type, detail, confidence=None, video_t=None):
@@ -107,6 +109,8 @@ class CampusGuardPipeline:
                 for ev in fr.events:
                     self._emit_alert(ev.kind.lower(), ev.detail, ev.confidence, fr.t)
                 self.processed_frames += 1
+                if not self.fight_history or fr.fight_prob != self.fight_history[-1][1]:
+                    self.fight_history.append((round(fr.t, 2), fr.fight_prob))
                 self.state = "running"
                 self._push_frame(fr.frame)
                 if self.make_recorder:

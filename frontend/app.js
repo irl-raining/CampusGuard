@@ -10,7 +10,10 @@ let statusTimer = null;
 let lastPoll = null;           // {t, frames} for FPS
 let soundOn = false;
 let audioCtx = null;
-const counts = { fall: 0, fight: 0, bags: 0, zone: 0 };
+let session = "idle";          // idle | loading | live | done | failed
+let failReason = "";
+let alarm = null;              // the alert in the headline until the guard has seen it
+const counts = { fall: 0, fight: 0, zone: 0 };
 
 /* ===== DOM references ===== */
 const videoFeed      = $("videoFeed");
@@ -20,25 +23,18 @@ const filename       = $("filename");
 const startBtn       = $("startBtn");
 const stopBtn        = $("stopBtn");
 const alertList      = $("alertList");
-const eventCount     = $("eventCount");
 const toast          = $("toast");
 const stage          = $("videoStage");
 
 /* ===== Alert type mapping ===== */
 const moduleMap = { fall: "fall", fight: "fight", bag: "bags", zone: "zone", error: "error" };
 const titleMap = {
-  fall: "FALL DETECTED", fight: "FIGHT DETECTED", bags: "UNATTENDED BAG", zone: "RESTRICTED ZONE",
-  error: "SYSTEM ERROR", tracker: "ALERT",
+  fall: "Fall", fight: "Fight", bags: "Unattended bag", zone: "Restricted area", error: "Monitoring stopped", tracker: "Alert",
 };
-const kpiEl = { fall: $("kpiFall"), fight: $("kpiFight"), bags: $("kpiBags"), zone: $("kpiZone") };
-const iconSvg = {
-  fall: '<svg viewBox="0 0 24 24"><circle cx="15" cy="4" r="2"/><path d="M13 7 8 9l-2 5h2l1.4-3.3L11 12l-3 7h2.2l2.3-5.2L15 16v5h2v-6.2l-2.6-2.4.9-2.6 2 1.6H21v-2h-2.8z"/></svg>',
-  fight: '<svg viewBox="0 0 24 24"><path d="M7 3 3 7l3 3-3 3 2 2 3-3 3 3 2-2-3-3 3-3-4-4-2 2zM17 3l-6 6 2 2 2-2 4 4 2-2-4-4 2-2z"/></svg>',
-  bags: '<svg viewBox="0 0 24 24"><path d="M9 3h6a2 2 0 0 1 2 2v2h2a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h2V5a2 2 0 0 1 2-2Zm0 4h6V5H9v2Z"/></svg>',
-  zone: '<svg viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm5 11.5H7v-3h10v3Z"/></svg>',
-  error: '<svg viewBox="0 0 24 24"><path d="M1 21h22L12 2zm12-3h-2v-2h2zm0-4h-2v-4h2z"/></svg>',
+const headlineMap = {
+  fall: "Fall detected", fight: "Fight detected", bags: "Unattended bag", zone: "Restricted area", tracker: "Alert",
 };
-iconSvg.tracker = iconSvg.error;
+const kpiEl = { fall: $("kpiFall"), fight: $("kpiFight"), zone: $("kpiZone") };
 
 /* ===== Utility ===== */
 function showToast(message) {
@@ -58,25 +54,45 @@ function setConnection(kind, state) {
 }
 
 function setSession(state) {
-  /* state: idle | loading | live | done | failed */
-  const pill = $("sessionPill");
-  pill.className = `state-pill ${state}`;
-  $("sessionState").textContent = { idle: "STANDBY", loading: "LOADING", live: "LIVE", done: "COMPLETE", failed: "FAILED" }[state];
-  document.body.classList.toggle("is-live", state === "live");
-  /* zones and camera are fixed while a video is being monitored */
+  session = state;
+  /* restricted areas and camera are fixed while a video is being monitored */
   const busy = state === "live" || state === "loading";
   $("zonesBtn").disabled = $("cameraSelect").disabled = busy;
+  showStatus();
 }
+
+/* The headline: an unseen alert first, otherwise what the system is doing. */
+function showStatus() {
+  const camera = $("cameraSelect").value || "the camera";
+  const any = document.querySelector(".alert-card:not(.error)");
+  let title, sub;
+  if (alarm) {
+    title = headlineMap[alarm.module];
+    sub = [camera, alarm.time && `at ${alarm.time}`, alarm.detail].filter(Boolean).join(", ");
+  } else {
+    [title, sub] = {
+      idle: ["Ready", videoId || videoInput.files.length ? "Press Start monitoring" : "Choose a video to begin"],
+      loading: ["Starting", "Loading the detection models"],
+      live: any ? ["Monitoring", `Watching ${camera}`] : ["All clear", `Watching ${camera}`],
+      done: ["Finished", any ? "The incidents are listed on the right" : "No incidents in this video"],
+      failed: ["Monitoring stopped", failReason],
+    }[session];
+  }
+  $("headline").textContent = title;
+  $("headlineSub").textContent = sub;
+  $("statusActions").hidden = !alarm;
+  $("reviewBtn").hidden = !alarm || !["fall", "fight"].includes(alarm.module);   /* only these create a report */
+  document.body.className = [alarm ? "alarm" : session, document.body.classList.contains("zone-editing") && "zone-editing"].filter(Boolean).join(" ");
+}
+function clearAlarm() { alarm = null; showStatus(); }
+$("seenBtn").addEventListener("click", clearAlarm);
+$("reviewBtn").addEventListener("click", clearAlarm);
 
 const pad = (n) => String(n).padStart(2, "0");
 const clockStr = (d) => d.toLocaleTimeString("en-GB", { hour12: false });
 function fmtVideoTime(s) {
   if (s === null || s === undefined) return null;
   return `${pad(Math.floor(s / 60))}:${(s % 60).toFixed(1).padStart(4, "0")}`;
-}
-function formatAlertTime(iso) {
-  if (!iso) return clockStr(new Date());
-  try { return clockStr(new Date(iso)); } catch { return iso; }
 }
 function escapeHtml(value) {
   return String(value).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
@@ -105,99 +121,81 @@ function beep(module) {
 }
 $("soundBtn").addEventListener("click", () => {
   soundOn = !soundOn;
-  $("soundBtn").textContent = soundOn ? "🔊" : "🔇";
+  $("soundBtn").textContent = soundOn ? "Sound on" : "Sound off";
   if (soundOn) beep("bags");
 });
 
 /* ===== Session Reset ===== */
 function resetSession() {
-  alertList.innerHTML = "";
-  const empty = document.createElement("div");
-  empty.id = "emptyAlerts";
-  empty.className = "empty-alerts";
-  empty.innerHTML = '<svg viewBox="0 0 24 24"><path d="M12 2 4 5v6c0 5 3.4 9.4 8 11 4.6-1.6 8-6 8-11V5l-8-3Z"/></svg>' +
-    "<span>ALL CLEAR</span><small>Incidents will appear here in real time.</small>";
-  alertList.appendChild(empty);
-
-  alertCount = 0;
-  eventCount.textContent = "0 EVENTS";
-  eventCount.classList.remove("has");
-  for (const k of Object.keys(counts)) { counts[k] = 0; kpiEl[k].textContent = "0"; }
-
-  document.querySelectorAll(".status-row").forEach((row) => {
-    row.classList.remove("alert-fall", "alert-fight", "alert-bags", "alert-error");
-    row.querySelector(".status-value b").textContent = row.dataset.module === "tracker" ? "ACTIVE" : "READY";
-  });
+  alertList.innerHTML = '<p class="empty-alerts">Nothing yet. Incidents appear here as they happen.</p>';
+  for (const k of Object.keys(counts)) {
+    counts[k] = 0;
+    kpiEl[k].textContent = "0";
+    kpiEl[k].parentElement.classList.remove("has", "bump");
+  }
+  document.querySelectorAll(".progress u").forEach((mark) => mark.remove());
+  alarm = null;
   setProgress(0);
+  showProbability([]);
+  showStatus();
 }
 
 /* ===== Alert Display ===== */
+/* Tracking numbers change when somebody is hidden for a moment, so they are not shown here.
+   A restricted area alert ("Server room: person ID:3 inside") keeps the name of the area. */
+function describe(module, detail) {
+  if (module === "fall" || module === "fight") return "";
+  return module === "zone" ? detail.replace(/: person ID:\d+ inside$/, "") : detail;
+}
+
 function addAlert(payload) {
-  const type = payload?.type || "unknown";
-  const detail = payload?.detail || "";
-  const module = moduleMap[type] || "tracker";
-  const title = titleMap[module] || "ALERT";
-
-  const emptyMsg = $("emptyAlerts");
-  if (emptyMsg) emptyMsg.remove();
-
-  const conf = payload.confidence;
+  const module = moduleMap[payload?.type] || "tracker";
+  const detail = describe(module, payload?.detail || "");
   const vt = fmtVideoTime(payload.video_time_s);
+  alertList.querySelector(".empty-alerts")?.remove();
+
   const card = document.createElement("div");
   card.className = `alert-card ${module} fresh`;
   card.innerHTML = `
-    <div class="alert-icon">${iconSvg[module] || iconSvg.error}</div>
-    <div>
-      <div class="alert-top">
-        <span class="alert-type">${escapeHtml(title)}</span>
-        <span class="alert-time">${escapeHtml(formatAlertTime(payload?.timestamp))}</span>
-      </div>
-      <div class="alert-detail">${escapeHtml(detail)}</div>
-      <div class="alert-meta">
-        ${vt ? `<span class="vt">▶ ${vt}</span>` : ""}
-        ${conf !== undefined && conf !== null
-          ? `<span>CONF ${Number(conf).toFixed(2)}</span><span class="conf"><span style="width:${Math.round(Math.min(1, Math.max(0, conf)) * 100)}%"></span></span>`
-          : ""}
-      </div>
-    </div>`;
+    <span class="alert-time">${vt || ""}</span>
+    <span class="alert-type">${escapeHtml(titleMap[module])}</span>
+    <span class="alert-conf">${module === "fight" && payload.confidence != null ? Number(payload.confidence).toFixed(2) : ""}</span>
+    ${detail ? `<span class="alert-detail">${escapeHtml(detail)}</span>` : ""}`;
   alertList.prepend(card);
-  setTimeout(() => card.classList.remove("fresh"), 2500);
-
-  alertCount += 1;
-  eventCount.textContent = `${alertCount} EVENT${alertCount === 1 ? "" : "S"}`;
-  eventCount.classList.add("has");
+  setTimeout(() => card.classList.remove("fresh"), 4000);
 
   if (counts[module] !== undefined) {
-    counts[module] += 1;
-    kpiEl[module].textContent = counts[module];
-    const kpi = document.querySelector(`.kpi[data-kpi="${module}"]`);
-    kpi.classList.remove("bump"); void kpi.offsetWidth; kpi.classList.add("bump");
-    setTimeout(() => kpi.classList.remove("bump"), 1800);
+    kpiEl[module].textContent = ++counts[module];
+    const box = kpiEl[module].parentElement;
+    box.classList.add("has", "bump");
+    setTimeout(() => box.classList.remove("bump"), 1800);
   }
-
-  flashModule(module, title, detail);
+  if (vt && videoMeta?.duration_s) {
+    const mark = document.createElement("u");
+    mark.className = module;
+    mark.style.left = `${Math.min(100, (100 * payload.video_time_s) / videoMeta.duration_s)}%`;
+    $("progress").append(mark);
+  }
+  /* a fall or fight nobody has seen yet is not replaced by a smaller alert */
+  const urgent = (m) => m === "fall" || m === "fight";
+  if (module !== "error" && !(alarm && urgent(alarm.module) && !urgent(module))) alarm = { module, detail, time: vt };
+  showStatus();
   beep(module);
 }
 
-function flashModule(module, title, detail) {
-  const row = document.querySelector(`.status-row[data-module="${module === "error" ? "tracker" : module}"]`);
-  if (row) {
-    row.classList.remove("alert-fall", "alert-fight", "alert-bags", "alert-error");
-    void row.offsetWidth;
-    row.classList.add(`alert-${module}`);
-    const value = row.querySelector(".status-value b");
-    value.textContent = "ALERT";
-    clearTimeout(row._t);
-    row._t = setTimeout(() => {
-      row.classList.remove("alert-fall", "alert-fight", "alert-bags", "alert-error");
-      value.textContent = row.dataset.module === "tracker" ? "ACTIVE" : "READY";
-    }, 3500);
-  }
-
-  /* subtle cue: video corners turn red briefly */
-  document.body.classList.add("has-alert");
-  clearTimeout(flashModule.t);
-  flashModule.t = setTimeout(() => document.body.classList.remove("has-alert"), 3500);
+/* ===== Fight probability ===== */
+function showProbability(points) {              /* [[video time, probability], ...] */
+  const now = points.length ? points[points.length - 1][1] : 0;
+  $("probValue").textContent = now.toFixed(2);
+  $("probValue").classList.toggle("high", now >= 0.5);
+  const y = (p) => (76 - p * 72).toFixed(1);
+  const x = (i) => ((300 * i) / Math.max(1, points.length - 1)).toFixed(1);
+  const line = points.map(([, p], i) => `${x(i)},${y(p)}`).join(" ");
+  const color = now >= 0.5 ? "var(--fall)" : "var(--accent)";
+  $("probChart").innerHTML =
+    (points.length > 1 ? `<polygon points="0,80 ${line} 300,80" fill="${color}" opacity=".2"/>
+      <polyline points="${line}" fill="none" stroke="${color}" stroke-width="2.5" vector-effect="non-scaling-stroke"/>` : "") +
+    `<line x1="0" x2="300" y1="${y(0.5)}" y2="${y(0.5)}" stroke="var(--muted)" stroke-dasharray="4 4" vector-effect="non-scaling-stroke"/>`;
 }
 
 /* ===== WebSocket ===== */
@@ -236,10 +234,11 @@ function startPolling() {
         if (s.running) $("fpsValue").textContent = fps.toFixed(0);
       }
       lastPoll = { t: now, frames: s.processed_frames };
-      if (s.processed_frames > 0 && $("sessionState").textContent === "LOADING") {
+      if (s.processed_frames > 0 && session === "loading") {
         setSession("live");
         setConnection("stream", "LIVE");
       }
+      showProbability(s.fight_history || []);
       if (s.total_frames) setProgress((100 * s.processed_frames) / s.total_frames);
       if (s.state === "failed") failSession(s.error || "Detection stopped unexpectedly.");
       else if (s.state === "completed") finishSession();
@@ -258,8 +257,9 @@ function endPolling() {
 
 /* Something went wrong: say so, keep the alerts, and allow another start. */
 function failSession(reason) {
-  const hadPicture = $("sessionState").textContent === "LIVE";
+  const hadPicture = session === "live";
   endPolling();
+  failReason = reason;
   setSession("failed");
   setConnection("stream", "ERROR");
   $("fpsValue").textContent = "0";
@@ -309,15 +309,14 @@ async function uploadVideo() {
 function setLoaded(name, meta) {
   videoMeta = meta || null;
   filename.textContent = name;
-  $("sourceName").textContent = name.toUpperCase();
   if (meta && meta.duration_s) {
-    $("fileMeta").textContent = `${meta.resolution} • ${meta.fps} fps • ${meta.duration_s.toFixed(1)} s • ${meta.size_mb} MB`;
-    $("resChip").textContent = meta.resolution;
+    filename.textContent = `${name}, ${meta.duration_s.toFixed(0)} s`;
+    filename.title = `${meta.resolution}, ${meta.fps} fps, ${meta.size_mb} MB`;
   }
 }
 
 async function startMonitoring() {
-  if (draft.length) { showToast("Save the zone first, or close the zone panel to discard it."); return; }
+  if (draft.length) { showToast("Save the area first, or close the panel to discard it."); return; }
   if (!videoId) {
     await uploadVideo();
     if (!videoId) return;
@@ -353,6 +352,7 @@ async function stopMonitoring() {
     videoFeed.style.display = "none";
     placeholder.style.display = "grid";
     setConnection("stream", "DISCONNECTED");
+    alarm = null;
     setSession("idle");
     $("fpsValue").textContent = "0";
     sessionStart = null;
@@ -370,11 +370,10 @@ videoInput.addEventListener("change", () => {
   closeZoneEditor();
   if (file) {
     filename.textContent = file.name;
-    $("sourceName").textContent = file.name.toUpperCase();
-    $("fileMeta").textContent = `${(file.size / 1048576).toFixed(1)} MB • ready to upload`;
   } else {
     filename.textContent = "No video selected";
   }
+  showStatus();
 });
 
 ["dragenter", "dragover"].forEach((ev) => stage.addEventListener(ev, (e) => {
@@ -400,10 +399,11 @@ stage.addEventListener("drop", (e) => {
   uploadVideo();
 });
 
+$("chooseBtn").addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); videoInput.click(); } });
 startBtn.addEventListener("click", startMonitoring);
 stopBtn.addEventListener("click", stopMonitoring);
 
-/* ===== Clock, session timer, system info ===== */
+/* ===== Clock, session timer ===== */
 setInterval(() => {
   $("clock").textContent = clockStr(new Date());
   if (sessionStart) {
@@ -412,24 +412,17 @@ setInterval(() => {
   }
 }, 500);
 
-async function loadInfo() {
-  try {
-    const i = await (await fetch("/info")).json();
-    $("stackInfo").textContent = `${i.pose_model.replace(".pt", "").toUpperCase()} • FALL:${i.fall_logic.toUpperCase()} • FIGHT:${i.fight_input.toUpperCase()}`;
-  } catch { /* older backend without /info */ }
-}
-
 /* number of reports a guard still has to review */
 async function loadReportCount() {
   try {
     const s = await (await fetch("/incidents/summary")).json();
-    $("reportsWaiting").textContent = `${s.waiting} to review`;
+    $("reportsWaiting").textContent = s.waiting;
     $("reportsWaiting").hidden = !s.waiting;
   } catch { /* server not reachable */ }
 }
 loadReportCount();
 setInterval(loadReportCount, 4000);
 
+resetSession();
 setSession("idle");
-loadInfo();
 connectWebSocket();
